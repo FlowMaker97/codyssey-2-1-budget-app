@@ -6,7 +6,7 @@ from functools import wraps
 from itertools import islice
 from pathlib import Path
 from .model import FIELDS, Transaction, day, month, positive
-from .store import Ledger
+from .store import Ledger, exclusive
 
 
 def option(parser, name, **kwargs):
@@ -146,7 +146,11 @@ def friendly_errors(fn):
 @friendly_errors
 def main():
     a = parser().parse_args()
-    book = Ledger(a.data_dir)
+    with exclusive(a.data_dir):
+        execute(a, Ledger(a.data_dir))
+
+
+def execute(a: argparse.Namespace, book: Ledger) -> None:
     cmd = a.command
     if cmd == 'add':
         print('카테고리', ', '.join(sorted(book.categories)))

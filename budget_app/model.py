@@ -23,7 +23,7 @@ def month(value):
     return value
 
 
-def positive(value):
+def positive(value: str | int) -> int:
     if not re.fullmatch('[0-9]+', str(value)) or int(value) <= 0:
         raise ValueError(f"{value!r} 대신 1 이상의 정수를 입력하세요.")
     return int(value)
@@ -46,7 +46,8 @@ class Transaction:
     tags: list[str]
 
     @classmethod
-    def create(cls, row, categories, identifier=None):
+    def create(cls, row: dict[str, str], categories: set[str],
+               identifier: str | None = None) -> "Transaction":
         kind = row['type'].strip()
         if kind not in ('income', 'expense'):
             raise ValueError("유형은 income 또는 expense를 사용하세요.")
