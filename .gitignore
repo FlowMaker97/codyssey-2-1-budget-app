@@ -3,3 +3,7 @@ data/
 *.jsonl
 *.csv
 !examples/fake.csv
+backups/
+*.bak
+.budget.lock
+.budget-tmp-*

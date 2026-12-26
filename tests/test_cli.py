@@ -95,3 +95,60 @@ class CLI(unittest.TestCase):
         self.assertEqual(rows, sorted(rows, reverse=True))
         self.assertEqual(len(self.call('search --limit 1').splitlines()), 1)
         self.call('list --limit 12', fail=True)
+
+    def test_competing_cli(self):
+        # 첫 프로세스가 입력 대기 중인 시점에 두 번째 프로세스가 접근한다.
+        with subprocess.Popen([sys.executable, '-m', 'budget_app', '--data-dir',
+                               str(self.root), 'add'], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as first:
+            try:
+                self.assertIn('카테고리', first.stdout.readline())
+                self.call('category delete --name 식비', fail=True)
+                self.call('import --file examples/fake.csv', fail=True)
+                self.assertEqual(self.tx.stat().st_size, 0)
+                first.communicate('2024-02-29\nexpense\n식비\n100\n\n\n', timeout=5)
+                self.assertEqual(first.returncode, 0)
+            finally:
+                if first.poll() is None:
+                    first.kill()
+        self.assertIn('식비', self.call('list'))
+        self.assertFalse((self.root / '.budget.lock').exists())
+
+    def test_backup_and_failures(self):
+        from unittest.mock import patch
+        from budget_app.store import replace
+
+        key = self.add()
+        previous = self.tx.read_bytes()
+        self.call(f'delete --id {key}')
+        folder = self.root / 'backups'
+        snapshots = {p: p.read_bytes() for p in folder.glob('transactions.*.bak')}
+        self.assertIn(previous, snapshots.values())
+        self.assertEqual(self.tx.read_bytes(), b'')
+        original_replace = Path.replace
+
+        def reject_commit(source, target):
+            if target == self.tx:
+                raise OSError('simulated commit failure')
+            return original_replace(source, target)
+
+        for fault in (patch('budget_app.store.shutil.copyfileobj', side_effect=OSError),
+                      patch.object(Path, 'replace', reject_commit)):
+            with fault, self.assertRaises(OSError):
+                replace(self.tx, [{'test': True}])
+            self.assertEqual(self.tx.read_bytes(), b'')
+            for path, data in snapshots.items():
+                self.assertEqual(path.read_bytes(), data)
+            self.assertFalse(list(self.root.glob('.budget-tmp-*')))
+
+    def test_type_contract(self):
+        from budget_app.model import positive
+        from budget_app.store import Ledger
+        self.assertEqual(positive('3500'), 3500)
+        with self.assertRaises(ValueError):
+            positive('0')
+        self.add()
+        rows = Ledger(self.root).search(category='식비')
+        self.assertIs(iter(rows), rows)
+        self.assertIsInstance(next(rows).amount, int)
+        rows.close()
