@@ -2,6 +2,7 @@ import argparse
 import csv
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from functools import wraps
 from itertools import islice
 from pathlib import Path
@@ -150,59 +151,95 @@ def main():
         execute(a, Ledger(a.data_dir))
 
 
-def execute(a: argparse.Namespace, book: Ledger) -> None:
-    cmd = a.command
-    if cmd == 'add':
-        print('카테고리', ', '.join(sorted(book.categories)))
-        prompts = ('날짜 YYYY-MM-DD', '유형 income/expense', '카테고리', '금액(원)', '메모(선택)', '태그(쉼표, 선택)')
-        row = {}
-        for field, prompt in zip(FIELDS, prompts):
-            value = input(prompt + '> ')
-            row[field] = value
-            if field == 'date':
-                day(value.strip())
-            elif field == 'amount':
-                positive(value.strip())
-            elif field == 'type' and value.strip() not in ('income', 'expense'):
-                raise ValueError('income 또는 expense를 선택하세요.')
-            elif field == 'category' and value.strip() not in book.categories:
-                raise ValueError('category list에서 등록된 이름을 선택하세요.')
-        tx = Transaction.create(row, book.categories)
-        book.save([tx])
-        print('추가 ID', tx.id)
-    elif cmd in ('list', 'search'):
-        if cmd == 'search':
-            period(a)
-            if a.type is not None and a.type not in ('income', 'expense'):
-                raise ValueError('income 또는 expense를 선택하세요.')
-            if a.category is not None and a.category not in book.categories:
-                raise ValueError('category list에서 이름을 확인하세요.')
-            rows = book.search(a.start, a.end, a.category, a.type, a.keyword or '', a.tag)
-        else:
-            rows = book.search()
-        count = 0
-        for tx in islice(rows, positive(a.limit) if a.limit is not None else None):
-            print(tx.id, tx.date, tx.type, tx.category, tx.amount, repr(tx.memo), ','.join(tx.tags))
-            count += 1
-        if not count:
-            print('거래 없음')
-    elif cmd in ('update', 'delete'):
-        old = book.get(a.id)
-        changes = []
-        if cmd == 'update':
-            fields = {k: getattr(a, k) for k in FIELDS if getattr(a, k) is not None}
-            if not fields:
-                raise ValueError('수정할 옵션을 지정하세요. 예: --amount 2000')
-            changes.append(Transaction.create(old.csv_row() | fields, book.categories, old.id))
-        book.save(changes, remove=old.id)
-        print('수정 완료' if changes else '삭제 완료', old.id)
-    elif cmd == 'category':
-        if a.action == 'list':
-            print(*sorted(book.categories), sep='\n')
-        else:
-            book.category(a.action, a.name)
-            print('카테고리 변경 완료', a.name)
-    elif cmd in ('budget', 'summary'):
-        monthly(book, a)
+def validate_input(field: str, value: str, categories: set[str]) -> None:
+    if field == 'date':
+        day(value)
+    elif field == 'amount':
+        positive(value)
+    elif field == 'type' and value not in ('income', 'expense'):
+        raise ValueError('income 또는 expense를 선택하세요.')
+    elif field == 'category' and value not in categories:
+        raise ValueError('category list에서 등록된 이름을 선택하세요.')
+
+
+def add_transaction(book: Ledger, args: argparse.Namespace) -> None:
+    print('카테고리', ', '.join(sorted(book.categories)))
+    prompts = ('날짜 YYYY-MM-DD', '유형 income/expense', '카테고리', '금액(원)', '메모(선택)', '태그(쉼표, 선택)')
+    row = {}
+    for field, prompt in zip(FIELDS, prompts):
+        value = input(prompt + '> ')
+        validate_input(field, value.strip(), book.categories)
+        row[field] = value
+    tx = Transaction.create(row, book.categories)
+    book.save([tx])
+    print('추가 ID', tx.id)
+
+
+def print_transactions(rows: Iterator[Transaction], limit: str | None) -> None:
+    count = 0
+    for tx in islice(rows, positive(limit) if limit is not None else None):
+        print(tx.id, tx.date, tx.type, tx.category, tx.amount, repr(tx.memo), ','.join(tx.tags))
+        count += 1
+    if not count:
+        print('거래 없음')
+
+
+def list_transactions(book: Ledger, args: argparse.Namespace) -> None:
+    print_transactions(book.search(), args.limit)
+
+
+def validate_search(args: argparse.Namespace, categories: set[str]) -> None:
+    period(args)
+    if args.type is not None and args.type not in ('income', 'expense'):
+        raise ValueError('income 또는 expense를 선택하세요.')
+    if args.category is not None and args.category not in categories:
+        raise ValueError('category list에서 이름을 확인하세요.')
+
+
+def search_transactions(book: Ledger, args: argparse.Namespace) -> None:
+    validate_search(args, book.categories)
+    rows = book.search(args.start, args.end, args.category, args.type, args.keyword or '', args.tag)
+    print_transactions(rows, args.limit)
+
+
+def update_transaction(book: Ledger, args: argparse.Namespace) -> None:
+    old = book.get(args.id)
+    fields = {k: getattr(args, k) for k in FIELDS if getattr(args, k) is not None}
+    if not fields:
+        raise ValueError('수정할 옵션을 지정하세요. 예: --amount 2000')
+    updated = Transaction.create(old.csv_row() | fields, book.categories, old.id)
+    book.save([updated], remove=old.id)
+    print('수정 완료', old.id)
+
+
+def delete_transaction(book: Ledger, args: argparse.Namespace) -> None:
+    old = book.get(args.id)
+    book.save([], remove=old.id)
+    print('삭제 완료', old.id)
+
+
+def manage_category(book: Ledger, args: argparse.Namespace) -> None:
+    if args.action == 'list':
+        print(*sorted(book.categories), sep='\n')
     else:
-        transfer(book, a)
+        book.category(args.action, args.name)
+        print('카테고리 변경 완료', args.name)
+
+
+HANDLERS = {
+    'add': add_transaction,
+    'list': list_transactions,
+    'search': search_transactions,
+    'update': update_transaction,
+    'delete': delete_transaction,
+    'category': manage_category,
+    'budget': monthly,
+    'summary': monthly,
+    'import': transfer,
+    'export': transfer,
+}
+
+
+def execute(a: argparse.Namespace, book: Ledger) -> None:
+    handler = HANDLERS[a.command]
+    handler(book, a)

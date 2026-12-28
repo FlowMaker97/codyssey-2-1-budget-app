@@ -14,7 +14,7 @@ class CLI(unittest.TestCase):
         self.root = Path(tmp.name)
         self.tx = self.root / 'transactions.jsonl'
 
-    def call(self, args, data='', fail=False):
+    def call(self, args, data='', fail=False, error=None):
         result = subprocess.run([sys.executable, '-m', 'budget_app', '-data-dir',
                                  str(self.root), *args.split()], input=data,
                                 capture_output=True, text=True, timeout=8)
@@ -22,6 +22,9 @@ class CLI(unittest.TestCase):
         self.assertEqual(result.returncode != 0, fail, result.stderr)
         if fail:
             self.assertTrue(result.stderr)
+        if error is not None:
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, f'오류 | {error} 입력값과 파일을 확인하세요. 도움말은 -h\n')
         return result.stdout
 
     def add(self, date='2024-02-29', amount=3500, fail=False):
@@ -152,3 +155,25 @@ class CLI(unittest.TestCase):
         self.assertIs(iter(rows), rows)
         self.assertIsInstance(next(rows).amount, int)
         rows.close()
+
+    def test_validation_order(self):
+        prompts = self.call('add', '2024-02-29\ninvalid\n', fail=True,
+                            error='income 또는 expense를 선택하세요.')
+        self.assertTrue(prompts.endswith('유형 income/expense> '))
+        self.call('add', '2024-02-29\nexpense\n미등록\n', fail=True,
+                  error='category list에서 등록된 이름을 선택하세요.')
+        self.call('search --type invalid --category 미등록', fail=True,
+                  error='income 또는 expense를 선택하세요.')
+        self.call('search --category 미등록', fail=True,
+                  error='category list에서 이름을 확인하세요.')
+        self.assertEqual(self.call('list'), '거래 없음\n')
+
+    def test_update_preserves_fields(self):
+        key = self.add()
+        before = json.loads(self.tx.read_text(encoding='utf-8'))
+        self.call(f'update --id {key}', fail=True,
+                  error='수정할 옵션을 지정하세요. 예: --amount 2000')
+        self.assertEqual(self.call(f'update --id {key} --amount 100'), f'수정 완료 {key}\n')
+        self.assertEqual(json.loads(self.tx.read_text(encoding='utf-8')), before | {'amount': 100})
+        self.assertEqual(self.call(f'delete --id {key}'), f'삭제 완료 {key}\n')
+        self.assertEqual(self.call('search'), '거래 없음\n')
